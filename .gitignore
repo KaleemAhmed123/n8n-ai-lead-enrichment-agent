@@ -2,4 +2,6 @@ node_modules/
 .env
 coverage/
 *.log
+enrichment-results.csv
+domains.txt
 .DS_Store
