@@ -126,24 +126,25 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "https://api.openai.com/v1/chat/completions",
-        "authentication": "predefinedCredentialType",
-        "nodeCredentialType": "openAiApi",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ model: 'gpt-4o', temperature: 0.2, response_format: { type: 'json_object' }, messages: [{ role: 'user', content: $json.prompt }] }) }}",
+        "jsonBody": "={{ JSON.stringify({ model: 'openai/gpt-oss-120b', temperature: 0.2, response_format: { type: 'json_object' }, messages: [{ role: 'user', content: $json.prompt }] }) }}",
         "options": {
           "timeout": 60000
         }
       },
       "id": "f5d03241-aa9b-4787-a358-d1d68daa46a4",
-      "name": "OpenAI ICP Evaluation",
+      "name": "Groq ICP Evaluation",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
         1100,
         200
-      ]
+      ],
+      "notes": "Free Groq (OpenAI-compatible). Attach a Header Auth credential: name \"Authorization\", value \"Bearer <your Groq API key>\". If a model 404s, pick a current one from https://console.groq.com/docs/models"
     },
     {
       "parameters": {
@@ -369,14 +370,14 @@
       "main": [
         [
           {
-            "node": "OpenAI ICP Evaluation",
+            "node": "Groq ICP Evaluation",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "OpenAI ICP Evaluation": {
+    "Groq ICP Evaluation": {
       "main": [
         [
           {
