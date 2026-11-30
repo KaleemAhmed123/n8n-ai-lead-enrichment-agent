@@ -61,8 +61,8 @@ Then edit `.env`:
 |---|---|---|
 | `WEBHOOK_SECRET` | Yes | At least 16 random characters. The server won't start without it. |
 | `AGENT_DRY_RUN` | — | Defaults to on. Only the exact value `false` enables writes to HubSpot. |
-| `LLM_PROVIDER` | — | `openai` (default) or `anthropic` |
-| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | Yes, for real scoring | Without a key, results are marked `simulated` and are never written to HubSpot. |
+| `LLM_PROVIDER` | — | `openai` (default), `groq`, `gemini` or `anthropic`. `groq` and `gemini` are free-tier options. |
+| `OPENAI_API_KEY` / `GROQ_API_KEY` / `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` | Yes, for real scoring | The key for the chosen provider. Without one, results are marked `simulated` and are never written to HubSpot. Free keys: [Groq](https://console.groq.com), [Gemini](https://aistudio.google.com). |
 | `ICP_DESCRIPTION` | Recommended | Describe your ideal customer in plain English. |
 | `APOLLO_API_KEY` | Recommended | Without it, scoring is based on the domain alone. |
 | `HUBSPOT_ACCESS_TOKEN` | For live sync | HubSpot private app token (see below). |
@@ -114,7 +114,7 @@ Responses:
 2. Attach a credential to each of these nodes:
    - **Webhook Inbound**: a *Header Auth* credential, e.g. name `x-webhook-secret` with a long random value. Callers must send that header.
    - **Apollo Firmographics**: a *Header Auth* credential with name `x-api-key` and your Apollo API key as the value.
-   - **OpenAI ICP Evaluation**: an *OpenAI* credential.
+   - **Groq ICP Evaluation**: a *Header Auth* credential with name `Authorization` and value `Bearer <your Groq API key>` (free at https://console.groq.com). The node is pre-wired to Groq's OpenAI-compatible endpoint; to use OpenAI or Gemini instead, change the node's URL, model and credential.
    - **HubSpot Find / Update / Create Company**: a *HubSpot App Token* credential (your private app token).
 3. Run `npm run setup:hubspot` once, or create the custom properties listed above by hand.
 4. Open the **Config & Validate** node and set `ICP_DESCRIPTION`. Leave `DRY_RUN = true` while testing: the webhook then returns the payload it *would* write. Change it to `false` when you're ready to write to HubSpot.
