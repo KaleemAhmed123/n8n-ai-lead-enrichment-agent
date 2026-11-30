@@ -10,14 +10,30 @@
  * by the LLM, so the CRM never receives invented figures.
  */
 
+const fs = require('fs');
 const axios = require('axios');
 require('dotenv').config();
+
+const DEFAULT_CSV = 'enrichment-results.csv';
+const CSV_COLUMNS = [
+    'enrichedAt', 'domain', 'companyName', 'icpScore', 'fitTier',
+    'headcount', 'estimatedRevenue', 'personalizationHook', 'reasoning', 'simulated', 'dryRun',
+];
 
 const HUBSPOT_BASE = 'https://api.hubapi.com';
 const APOLLO_ENRICH_URL = 'https://api.apollo.io/api/v1/organizations/enrich';
 const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const REQUEST_TIMEOUT_MS = 30000;
+
+// OpenAI-compatible providers: same request/response shape, different endpoint + default model.
+// Gemini's compatibility endpoint rejects OpenAI's response_format, so jsonMode is off for it;
+// parseJsonLoose still recovers the JSON from the model's plain-text reply.
+const OPENAI_COMPATIBLE = {
+    openai: { url: OPENAI_URL, defaultModel: 'gpt-4o', jsonMode: true },
+    groq: { url: 'https://api.groq.com/openai/v1/chat/completions', defaultModel: 'openai/gpt-oss-120b', jsonMode: true },
+    gemini: { url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', defaultModel: 'gemini-2.0-flash', jsonMode: false },
+};
 
 const DEFAULT_ICP =
     'B2B SaaS or tech-enabled services companies with 20-500 employees and ' +
@@ -102,6 +118,21 @@ Return only a JSON object with exactly these keys:
 {"icpScore": <integer 0-100>, "personalizationHook": "<2 sentences>", "reasoning": "<1-3 sentences>"}`;
 }
 
+/** Quote a CSV cell only when it contains a comma, quote or newline (RFC 4180). */
+function csvCell(value) {
+    const s = value === null || value === undefined ? '' : String(value);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** Appends one enrichment result as a CSV row, writing the header first if the file is new. */
+function appendResultToCsv(enriched, filePath) {
+    const row = CSV_COLUMNS.map((c) => csvCell(enriched[c])).join(',') + '\n';
+    // ponytail: existsSync-then-write races under concurrent writers; fine for single-process, low volume.
+    if (!fs.existsSync(filePath)) fs.writeFileSync(filePath, CSV_COLUMNS.join(',') + '\n');
+    fs.appendFileSync(filePath, row);
+    return filePath;
+}
+
 class LeadEnrichmentAgent {
     /**
      * @param {object} [options]
@@ -115,24 +146,41 @@ class LeadEnrichmentAgent {
         this.logger = options.logger || console;
 
         this.provider = (env.LLM_PROVIDER || 'openai').toLowerCase();
-        this.openaiApiKey = env.OPENAI_API_KEY;
-        this.openaiModel = env.OPENAI_MODEL || 'gpt-4o';
         this.anthropicApiKey = env.ANTHROPIC_API_KEY;
         this.anthropicModel = env.ANTHROPIC_MODEL || 'claude-sonnet-5-5';
         this.apolloApiKey = env.APOLLO_API_KEY;
         this.hubspotToken = env.HUBSPOT_ACCESS_TOKEN || env.HUBSPOT_API_KEY;
         this.icpDescription = env.ICP_DESCRIPTION || DEFAULT_ICP;
 
+        // Every result is appended here (dry-run included). Unset -> default file; OUTPUT_CSV= (empty) -> off.
+        this.outputCsv = env.OUTPUT_CSV ?? DEFAULT_CSV;
+
         // Safe by default: only an explicit AGENT_DRY_RUN=false enables live CRM writes.
         this.isDryRun = String(env.AGENT_DRY_RUN ?? 'true').trim().toLowerCase() !== 'false';
 
-        if (!['openai', 'anthropic'].includes(this.provider)) {
-            throw new Error(`Unsupported LLM_PROVIDER "${this.provider}". Use "openai" or "anthropic".`);
+        // openai / groq / gemini share the OpenAI request format; resolve endpoint, key, model
+        // and json-mode from the provider. Anthropic is handled separately.
+        const compat = OPENAI_COMPATIBLE[this.provider];
+        if (compat) {
+            const upper = this.provider.toUpperCase();
+            this.llmUrl = compat.url;
+            this.llmApiKey = env[`${upper}_API_KEY`] || env.OPENAI_API_KEY;
+            this.llmModel = env[`${upper}_MODEL`] || env.OPENAI_MODEL || compat.defaultModel;
+            // ponytail: per-provider jsonMode default; LLM_JSON_MODE overrides if an endpoint behaves differently.
+            this.llmJsonMode = String(env.LLM_JSON_MODE ?? compat.jsonMode).trim().toLowerCase() !== 'false';
+        } else if (this.provider !== 'anthropic') {
+            throw new Error(`Unsupported LLM_PROVIDER "${this.provider}". Use "openai", "groq", "gemini" or "anthropic".`);
         }
     }
 
     hasLlmKey() {
-        return isRealKey(this.provider === 'anthropic' ? this.anthropicApiKey : this.openaiApiKey);
+        return isRealKey(this.provider === 'anthropic' ? this.anthropicApiKey : this.llmApiKey);
+    }
+
+    /** Appends the result to the output CSV (if enabled). Returns the path written, or null. */
+    logResult(enriched) {
+        if (!this.outputCsv) return null;
+        return appendResultToCsv(enriched, this.outputCsv);
     }
 
     /** Firmographics from Apollo. Returns null if Apollo is not configured or has no match. */
@@ -186,19 +234,16 @@ class LeadEnrichmentAgent {
             return parseJsonLoose(block && block.text);
         }
 
-        const res = await this.http.post(
-            OPENAI_URL,
-            {
-                model: this.openaiModel,
-                temperature: 0.2,
-                response_format: { type: 'json_object' },
-                messages: [{ role: 'user', content: prompt }],
-            },
-            {
-                headers: { Authorization: `Bearer ${this.openaiApiKey}`, 'Content-Type': 'application/json' },
-                timeout: REQUEST_TIMEOUT_MS,
-            }
-        );
+        const body = {
+            model: this.llmModel,
+            temperature: 0.2,
+            messages: [{ role: 'user', content: prompt }],
+        };
+        if (this.llmJsonMode) body.response_format = { type: 'json_object' };
+        const res = await this.http.post(this.llmUrl, body, {
+            headers: { Authorization: `Bearer ${this.llmApiKey}`, 'Content-Type': 'application/json' },
+            timeout: REQUEST_TIMEOUT_MS,
+        });
         return parseJsonLoose(res.data.choices[0].message.content);
     }
 
@@ -316,6 +361,7 @@ module.exports.tierFromScore = tierFromScore;
 module.exports.validateAiOutput = validateAiOutput;
 module.exports.parseJsonLoose = parseJsonLoose;
 module.exports.buildPrompt = buildPrompt;
+module.exports.appendResultToCsv = appendResultToCsv;
 
 // CLI demo: `npm run demo -- acme.com`
 if (require.main === module) {
@@ -325,6 +371,8 @@ if (require.main === module) {
         .analyzeDomain(domain)
         .then((res) => {
             console.log('Enrichment Result:', JSON.stringify(res, null, 2));
+            const csv = agent.logResult(res);
+            if (csv) console.log(`[CSV] Appended result to ${csv}`);
             return agent.syncToHubSpot(res);
         })
         .then((sync) => console.log('Sync Result:', JSON.stringify(sync, null, 2)))

@@ -49,6 +49,11 @@ function createApp({ agent, webhookSecret, logger = console }) {
 
         try {
             const enrichment = await agent.analyzeDomain(domain);
+            try {
+                agent.logResult(enrichment);
+            } catch (csvErr) {
+                logger.warn('[Server] CSV append failed:', csvErr.message);
+            }
             const sync = await agent.syncToHubSpot(enrichment);
             return res.json({ success: true, enrichment, sync });
         } catch (err) {
