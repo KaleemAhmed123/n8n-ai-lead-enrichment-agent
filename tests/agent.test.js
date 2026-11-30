@@ -1,9 +1,13 @@
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const LeadEnrichmentAgent = require('../src/agent-enrichment');
 const {
     normalizeDomain,
     tierFromScore,
     validateAiOutput,
     parseJsonLoose,
+    appendResultToCsv,
     ValidationError,
 } = require('../src/agent-enrichment');
 
@@ -197,6 +201,73 @@ describe('analyzeDomain', () => {
         expect(cfg.headers['x-api-key']).toBe('sk-ant-test');
         expect(body.model).toBe('claude-sonnet-5-5');
         expect(result).toMatchObject({ icpScore: 45, fitTier: 'Tier 3', dataSources: ['anthropic'] });
+    });
+
+    test('routes Groq to its endpoint with JSON mode on and its own key/model', async () => {
+        const http = makeHttp({
+            post: jest.fn(async () => openAiReply({ icpScore: 72, personalizationHook: 'h', reasoning: 'r' })),
+        });
+        const agent = new LeadEnrichmentAgent({
+            env: { LLM_PROVIDER: 'groq', GROQ_API_KEY: 'gsk-test' },
+            http,
+            logger: quietLogger,
+        });
+        const result = await agent.analyzeDomain('acme.com');
+        const [url, body, cfg] = http.post.mock.calls[0];
+        expect(url).toContain('api.groq.com');
+        expect(cfg.headers.Authorization).toBe('Bearer gsk-test');
+        expect(body.model).toBe('openai/gpt-oss-120b');
+        expect(body.response_format).toEqual({ type: 'json_object' });
+        expect(result).toMatchObject({ icpScore: 72, fitTier: 'Tier 2', dataSources: ['groq'] });
+    });
+
+    test('routes Gemini to its endpoint with JSON mode off (no response_format)', async () => {
+        const http = makeHttp({
+            post: jest.fn(async () => openAiReply({ icpScore: 50, personalizationHook: 'h', reasoning: 'r' })),
+        });
+        const agent = new LeadEnrichmentAgent({
+            env: { LLM_PROVIDER: 'gemini', GEMINI_API_KEY: 'gm-test' },
+            http,
+            logger: quietLogger,
+        });
+        const result = await agent.analyzeDomain('acme.com');
+        const [url, body, cfg] = http.post.mock.calls[0];
+        expect(url).toContain('generativelanguage.googleapis.com');
+        expect(cfg.headers.Authorization).toBe('Bearer gm-test');
+        expect(body.model).toBe('gemini-2.0-flash');
+        expect(body.response_format).toBeUndefined();
+        expect(result).toMatchObject({ icpScore: 50, dataSources: ['gemini'] });
+    });
+});
+
+describe('CSV output', () => {
+    let csvPath;
+    beforeEach(() => {
+        csvPath = path.join(os.tmpdir(), `enrich-test-${Date.now()}-${Math.random().toString(36).slice(2)}.csv`);
+    });
+    afterEach(() => {
+        try { fs.unlinkSync(csvPath); } catch (_) {}
+    });
+
+    test('writes a header once and appends a row per result, escaping commas and quotes', () => {
+        appendResultToCsv({ domain: 'a.com', icpScore: 80, personalizationHook: 'Hi, there. Say "hey".' }, csvPath);
+        appendResultToCsv({ domain: 'b.com', icpScore: 55 }, csvPath);
+        const lines = fs.readFileSync(csvPath, 'utf8').trim().split('\n');
+        expect(lines).toHaveLength(3); // header + 2 rows
+        expect(lines[0]).toBe('enrichedAt,domain,companyName,icpScore,fitTier,headcount,estimatedRevenue,personalizationHook,reasoning,simulated,dryRun');
+        expect(lines[1]).toContain('a.com');
+        // comma forces quoting; inner quotes are doubled per RFC 4180
+        expect(lines[1]).toContain('"Hi, there. Say ""hey""."');
+        expect(lines[2]).toContain('b.com');
+    });
+
+    test('logResult appends when OUTPUT_CSV is set and no-ops when empty', () => {
+        const on = new LeadEnrichmentAgent({ env: { OUTPUT_CSV: csvPath }, logger: quietLogger });
+        expect(on.logResult({ domain: 'a.com', icpScore: 70 })).toBe(csvPath);
+        expect(fs.existsSync(csvPath)).toBe(true);
+
+        const off = new LeadEnrichmentAgent({ env: { OUTPUT_CSV: '' }, logger: quietLogger });
+        expect(off.logResult({ domain: 'b.com', icpScore: 70 })).toBeNull();
     });
 });
 
