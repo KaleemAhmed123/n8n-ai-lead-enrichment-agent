@@ -37,7 +37,7 @@ describe('n8n workflow structure', () => {
             expect(byName[name].parameters.nodeCredentialType).toBe('hubspotAppToken');
             expect(byName[name].parameters.jsonBody).toMatch(/^=\{\{ JSON\.stringify\(/);
         }
-        expect(byName['OpenAI ICP Evaluation'].parameters.jsonBody).toMatch(/^=\{\{ JSON\.stringify\(/);
+        expect(byName['Groq ICP Evaluation'].parameters.jsonBody).toMatch(/^=\{\{ JSON\.stringify\(/);
     });
 });
 
