@@ -4,7 +4,9 @@ import { api } from './api.js';
 const COLUMNS = [
     'companyName', 'domain', 'industry', 'headcount', 'estimatedRevenue', 'intentTopic',
     'icpScore', 'fitTier', 'recommendedAction', 'confidence',
-    'strengths', 'redFlags', 'keySignals', 'personalizationHook', 'reasoning',
+    'salesforceProducts', 'dualCrm', 'authorityGeo', 'authorityOffshore',
+    'accountStage', 'accountOwner', 'recommendedTask',
+    'strengths', 'redFlags', 'keySignals', 'personalizationHook', 'sampleEmail', 'reasoning',
 ];
 const TIERS = ['Tier 1', 'Tier 2', 'Tier 3', 'Disqualified'];
 
@@ -275,7 +277,8 @@ function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
                                 <th>Company</th><th>Industry</th>
                                 <th className="sortable" onClick={() => setSortDesc(!sortDesc)}>Score {sortDesc ? '↓' : '↑'}</th>
                                 <th>Tier</th><th>Action</th><th>Conf.</th>
-                                <th>Strengths</th><th>Red flags</th><th>Opener (editable)</th>
+                                <th>Signals</th>
+                                <th>Strengths</th><th>Red flags</th><th>Opener (editable)</th><th>Email</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -287,11 +290,23 @@ function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
                                     <td><span className={`tier ${String(r.fitTier).replace(/\s/g, '')}`}>{r.fitTier}</span></td>
                                     <td><span className={`action ${r.recommendedAction}`}>{r.recommendedAction}</span></td>
                                     <td className="muted">{r.confidence}</td>
+                                    <td className="wrap muted tiny">
+                                        {r.salesforceProducts && <div>{r.salesforceProducts}</div>}
+                                        {r.dualCrm && <div><b>Dual-CRM</b></div>}
+                                        {r.authorityOffshore && <div>Offshore DM: {r.authorityGeo}</div>}
+                                        {r.accountOwner && <div>Owned: {r.accountOwner}</div>}
+                                        {r.recommendedTask && <div className="muted tiny">⚑ {r.recommendedTask}</div>}
+                                    </td>
                                     <td className="wrap muted tiny">{r.strengths}</td>
                                     <td className="wrap muted tiny">{r.redFlags}</td>
                                     <td className="opener">
                                         <textarea value={edits[r.domain] ?? r.personalizationHook ?? ''}
                                             onChange={(e) => setEdits({ ...edits, [r.domain]: e.target.value })} rows={3} />
+                                    </td>
+                                    <td className="email">
+                                        {r.sampleEmail
+                                            ? <details><summary>View</summary><pre className="email-body">{r.sampleEmail}</pre></details>
+                                            : <span className="muted tiny">—</span>}
                                     </td>
                                 </tr>
                             ))}

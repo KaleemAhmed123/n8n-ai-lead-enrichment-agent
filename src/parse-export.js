@@ -11,7 +11,9 @@ const XLSX = require('xlsx');
 const COLUMNS = [
     'enrichedAt', 'domain', 'companyName', 'industry', 'headcount', 'estimatedRevenue',
     'intentTopic', 'icpScore', 'fitTier', 'recommendedAction', 'confidence',
-    'strengths', 'redFlags', 'keySignals', 'personalizationHook', 'reasoning', 'simulated',
+    'salesforceProducts', 'dualCrm', 'authorityGeo', 'authorityOffshore',
+    'accountStage', 'accountOwner', 'recommendedTask',
+    'strengths', 'redFlags', 'keySignals', 'personalizationHook', 'sampleEmail', 'reasoning', 'simulated',
 ];
 
 /** @param {string|Buffer} input  @param {string} nameOrExt  file name or extension (picks CSV vs XLSX) */
