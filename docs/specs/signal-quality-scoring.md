@@ -3,7 +3,7 @@
 ## 1. Task
 
 - **Name:** signal-quality-scoring
-- **Status:** planned (awaiting approval)
+- **Status:** shipped
 - **Started:** 2026-12-02
 - **Last updated:** 2026-12-02
 
@@ -122,20 +122,118 @@ assemble result  ──►  worker/store/CSV/frontend   (field names unchanged +
 
 ## 5. Tasks
 
-- [ ] 1. `src/features.js` — `extractFeatures` + dial-code map + CRM/product detect. Unit-tested against the real sample row.
-- [ ] 2. `src/score.js` — `WEIGHTS` + `scoreLead` + thin-data cap. Determinism test.
-- [ ] 3. Rewire `analyzeRow` to use `scoreLead`; strip score from LLM output path.
-- [ ] 4. Narrative system prompt + few-shot + `SELLER` config + `sampleEmail`.
-- [ ] 5. CRM-dedup / decision-maker task fields (`accountStage`, `accountOwner`, offshore task).
-- [ ] 6. Add new columns to `parse-export.js` `COLUMNS` and `frontend/src/App.jsx`.
-- [ ] 7. Tests green (`npm test`), existing tests still pass.
-- [ ] 8. Section 7 walkthrough written into this file.
+- [x] 1. `src/features.js` — `extractFeatures` + dial-code map + CRM/product detect. Unit-tested against the real sample row.
+- [x] 2. `src/score.js` — `WEIGHTS` + `scoreLead` + thin-data cap. Determinism test.
+- [x] 3. Rewire `analyzeRow` to use `scoreLead`; strip score from LLM output path.
+- [x] 4. Narrative system prompt + few-shot + `SELLER` config + `sampleEmail`.
+- [x] 5. CRM-dedup / decision-maker task fields (`accountStage`, `accountOwner`, offshore task).
+- [x] 6. Add new columns to `parse-export.js` `COLUMNS` and `frontend/src/App.jsx`.
+- [x] 7. Tests green (`npm test`), existing tests still pass.
+- [x] 8. Section 7 walkthrough written into this file.
 
 ## 6. Updates
 
 - 2026-12-02 — Spec drafted. Repo + real exports mapped. 4 open questions answered.
   Awaiting approval before any code.
+- 2026-12-02 — Approved and shipped in 6 commits. All 96 tests pass; frontend
+  builds; end-to-end smoke run on `samples/dubai8.xlsx` produced code-computed
+  scores (54/60/89) with cited reasons and the CRM-dedup task, even with no LLM
+  key. One discovery during build: scoring no longer needs an LLM key at all, so
+  the old "Unscored" state is gone — a keyless run now returns a real code score.
 
 ## 7. Explanation
 
-_(Filled in when the work ships.)_
+### What changed
+- **The ICP score moved from the LLM into code.** A new `src/score.js` computes
+  `icpScore` from derived features. The model is now told the score as a fixed
+  fact and only writes narrative — it can no longer inflate or invent the number.
+- **Two new pure modules:** `src/features.js` (reads signals off an export row)
+  and `src/score.js` (turns signals into a 0-100 score).
+- **A new `sampleEmail`** per company, plus surfaced signal columns in the CSV and
+  the web table.
+
+### Why it was needed
+The old flow let the LLM pick the score. LLMs drift and flatter — the same row
+could score differently run to run, and a weak lead could get talked up. Sales
+can't trust a number the model made up. Moving the score to code makes it
+**deterministic** (same input → same score, every time) and **auditable** (every
+point has a cited reason).
+
+### How it works, step by step
+1. `mapApolloRow(row)` turns a raw export row into `facts` (unchanged).
+2. `extractFeatures(facts)` derives signals:
+   - **CRM/product detection** — scans the `Technologies` **and** `Keywords`
+     columns for Salesforce, its product families (Sales/Service/Marketing Cloud,
+     Pardot, CPQ, Platform…), and other CRMs. `dualCrm` = Salesforce **and**
+     another CRM both present (a messy estate = a services opportunity).
+   - **Authority geo** — reads the country from the phone's dial code (`+971` →
+     UAE) and compares it to the company country. `authorityOffshore` = they
+     differ (the decision-maker may sit in another country).
+   - **CRM dedup** — if the row already has an `accountOwner`, it's in the CRM; the
+     tool says "coordinate, don't re-cold-pitch." If offshore, it adds "find the
+     group CRM owner in <country>."
+3. `scoreLead(features, facts)` adds up weighted points (weights live in a
+   `WEIGHTS` config object, so they're tunable) and returns
+   `{ icpScore, reasons }`. **Thin data** (fewer than 3 real fields) caps the score
+   at 40 and confidence at Low, so a near-empty row can't look like a hot lead.
+4. Tier, action and confidence are derived from the score in code (as before).
+5. The LLM is called with the facts, features, **and the computed score** as
+   read-only context. Its system prompt forbids re-scoring, forbids flagging the
+   mere absence of a product, and demands a source field cited for every strength
+   and red flag. It returns `strengths`, `redFlags`, `keySignals`,
+   `personalizationHook`, and `sampleEmail` — never a score.
+6. `validateNarrative` cleans those text fields and **ignores any number** the
+   model returns. The result row = code score + code-derived tier/action/confidence
+   + surfaced signals + the LLM narrative.
+
+### Files / functions changed
+- **`src/features.js` (new)** — `extractFeatures`, `phoneCountry`,
+  `phoneMatchesCountry`. Pure, deterministic, no network.
+- **`src/score.js` (new)** — `scoreLead`, `revToNumber`, `realFieldCount`,
+  `WEIGHTS`. The single source of the score.
+- **`src/agent-enrichment.js`** — `mapApolloRow` now also reads Company Phone,
+  Account Stage, Account Owner. New `SELLER` config, `NARRATIVE_SYSTEM` prompt
+  (with a few-shot example), `buildNarrativeMessages`, `validateNarrative`,
+  `cleanMultiline`. `analyzeRow` rewired to score in code and demote the LLM.
+  Removed the old `validateInsightOutput`/`buildInsightMessages` (LLM-scored path).
+- **`src/parse-export.js`** — added the new columns to `COLUMNS` (drives every CSV).
+- **`frontend/src/App.jsx` + `styles.css`** — added a Signals column and a native
+  collapsible `<details>` Email column; CSV export carries the new fields.
+- **Tests** — `tests/signal-quality.test.js` (new, 20 tests: features, determinism,
+  thin-data/honesty caps); `tests/export.test.js` updated to the new contract
+  (score is code-computed; the LLM's number is ignored).
+
+### Important decisions
+- **Score in code, not a code override of the LLM.** The model never sees its own
+  number, so it can't anchor on it. Cleaner than letting it guess and overriding.
+- **`employeeCountLocal` dropped** — the export has only one employee count; no
+  backing column, so no invented figure (Q1).
+- **Dial-code table is hand-rolled**, not a dependency — ~70 codes covering the
+  lists plus common regions. `+1` is US/Canada-ambiguous and handled explicitly.
+- **`sampleEmail` is one string** (`Subject: …` + blank line + body), not a nested
+  object — keeps the CSV flat and the frontend simple. Shown via native
+  `<details>` (no JS).
+- **Scoring made LLM-optional** — a nice side effect: you can score a list with no
+  API key and still get real numbers; only the narrative needs a key.
+
+### Tests / verification
+- `npm test` → **96/96 pass** (6 suites), including the new 20-test
+  signal-quality suite.
+- `npm run build` in `frontend/` → builds clean (32 modules).
+- End-to-end: `node scripts/enrich-export.js samples/dubai8.xlsx` (no key) →
+  scores 54 / 60 / 89, correct tiers/actions, cited reasons, CRM-dedup task
+  surfaced, all new columns in the CSV header.
+
+### Edge cases and limitations
+- **Phone without a `+`** (e.g. `02222…`) → country unknown, so `authorityOffshore`
+  stays false (we don't guess). A missing phone or company country → not flagged
+  offshore.
+- **`+1`** can't distinguish US from Canada; treated as matching either, so a
+  genuine US↔Canada offshore split won't be flagged.
+- **CRM detection is substring-based** on Apollo's tool strings. A CRM Apollo
+  doesn't list, or spells unusually, is missed. New vendors need a line in the
+  catalog in `features.js`.
+- **`WEIGHTS` are a first draft.** The numbers are reasonable for a Salesforce
+  services seller but should be tuned against real win/loss data over time.
+- **The `analyzeDomain` single-domain demo path is unchanged** — it still uses the
+  old LLM-scored flow. Only the export/row flow got the new scoring.
