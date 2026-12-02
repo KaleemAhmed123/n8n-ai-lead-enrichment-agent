@@ -12,7 +12,7 @@ process.env.GEMINI_RPM = '0'; process.env.GEMINI_TPM = '0';
 const store = require('../src/store');
 const { runJob, rateLimitInfo, parseRetryAfter } = require('../src/worker');
 const { rowIdFor } = require('../src/agent-enrichment');
-const { Limiter } = require('../src/rate-limit');
+const { Limiter, limitsFor } = require('../src/rate-limit');
 
 describe('rowIdFor', () => {
     test('stable and domain-driven', () => {
@@ -44,6 +44,18 @@ describe('rate-limit classification', () => {
         expect(rateLimitInfo(mk({ 'retry-after': '3600' }, {})).daily).toBe(true);
         expect(rateLimitInfo(mk({}, { error: 'requests per day exceeded' })).daily).toBe(true);
         expect(rateLimitInfo({ response: { status: 500 } })).toBeNull();
+    });
+});
+
+describe('limitsFor (powers the engine-limits panel)', () => {
+    test('uses the provider default when no env override is set', () => {
+        expect(limitsFor('openai')).toEqual({ rpm: 50, tpm: 200000 });
+    });
+    test('env override wins; unknown provider is unlimited (0/0)', () => {
+        process.env.TESTPROV_RPM = '7'; process.env.TESTPROV_TPM = '99';
+        expect(limitsFor('testprov')).toEqual({ rpm: 7, tpm: 99 });
+        delete process.env.TESTPROV_RPM; delete process.env.TESTPROV_TPM;
+        expect(limitsFor('testprov')).toEqual({ rpm: 0, tpm: 0 });
     });
 });
 
