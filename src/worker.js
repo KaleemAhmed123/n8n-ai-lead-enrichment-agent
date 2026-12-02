@@ -62,7 +62,7 @@ async function scoreRow(pool, row, ctx, { log, row: idx, state, budget }) {
         let maxBackoffMs = 0;
         for (const p of pool) {
             if (state.cappedUntil[p.provider] && state.cappedUntil[p.provider] > Date.now()) continue; // out this run
-            if (budget && store.getUsageToday(p.provider) >= budget) {
+            if (budget && await store.getUsageToday(p.provider) >= budget) {
                 state.cappedUntil[p.provider] = nextMidnightMs();
                 log.warn('provider_budget_exhausted', { provider: p.provider, budget });
                 continue;
@@ -71,7 +71,6 @@ async function scoreRow(pool, row, ctx, { log, row: idx, state, budget }) {
             try {
                 const res = await p.agent.analyzeRow(row, ctx);
                 p.limiter.recordTokens(res.totalTokens || 0);
-                store.addUsage(p.provider, res.totalTokens || 0);
                 return { res, provider: p.provider };
             } catch (err) {
                 lastErr = err;
@@ -108,81 +107,87 @@ async function scoreRow(pool, row, ctx, { log, row: idx, state, budget }) {
 async function runJob(id, { agents: agentsOverride, agent: agentOverride } = {}) {
     if (running.has(id)) return;
     running.add(id);
-    const log = logger.child({ jobId: id });
     try {
-        const meta = store.getPackage(id);
-        if (!meta) return;
-        const rows = store.getRows(id);
-        const ctx = { icpDescription: meta.icpDescription, whatWeSell: meta.whatWeSell, extraContext: meta.extraContext };
-        const delay = Number(process.env.ROW_DELAY_MS || 1200);
-        const budget = Number(process.env.DAILY_TOKEN_BUDGET || 0);
-
-        let pool;
-        if (agentsOverride) pool = agentsOverride.map((a) => ({ ...a, limiter: a.limiter || getLimiter(a.provider) }));
-        else if (agentOverride) pool = [{ provider: agentOverride.provider, agent: agentOverride, limiter: getLimiter(agentOverride.provider) }];
-        else pool = buildPool();
-
-        if (pool.length === 0) {
-            store.updatePackage(id, { status: 'error', pauseReason: 'No LLM provider key configured.' });
-            log.error('no_provider', {});
-            return;
-        }
-
-        const doneIds = store.getDoneIds(id);
-        const summary = meta.summary || { rowsDone: 0, failures: 0, retries: 0, totalTokens: 0, totalLatencyMs: 0, avgLatencyMs: 0 };
-        let errors = 0;
-        const state = { cappedUntil: {} };
-        store.updatePackage(id, { status: 'running', resumeAt: null, pauseReason: null, done: doneIds.size });
-        log.info('job_start', { total: rows.length, alreadyDone: doneIds.size, providers: pool.map((p) => p.provider), budget });
-
-        for (let i = 0; i < rows.length; i++) {
-            const rid = rows[i].__rowId;
-            if (doneIds.has(rid)) continue;
-
-            const out = await scoreRow(pool, rows[i], ctx, { log, row: i, state, budget });
-
-            if (out.paused) {
-                const resumeAt = new Date(out.resumeAt).toISOString();
-                const pauseReason = `All providers hit their daily limit or budget. ${doneIds.size}/${rows.length} done. Resume after reset.`;
-                store.updatePackage(id, { status: 'paused', resumeAt, pauseReason, done: doneIds.size, errors, summary });
-                log.warn('job_paused', { resumeAt, done: doneIds.size, total: rows.length });
-                return;
-            }
-            if (out.error) {
-                errors += 1;
-                const status = out.error.response && out.error.response.status;
-                log.error('row_failed', { row: i, status, error: out.error.message });
-                store.appendResult(id, {
-                    enrichedAt: new Date().toISOString(), rowId: rid, status: 'error',
-                    companyName: null, domain: null, icpScore: 0, fitTier: 'Error',
-                    recommendedAction: 'Skip', confidence: 'Low',
-                    reasoning: `Failed: ${out.error.message}`, simulated: true,
-                });
-            } else {
-                const res = out.res;
-                store.appendResult(id, { ...res, rowId: rid, status: 'done', provider: out.provider });
-                doneIds.add(rid);
-                summary.retries += 0;
-                summary.totalTokens += res.totalTokens || 0;
-                summary.totalLatencyMs += res.latencyMs || 0;
-                summary.rowsDone = doneIds.size;
-                summary.avgLatencyMs = summary.rowsDone ? Math.round(summary.totalLatencyMs / summary.rowsDone) : 0;
-                log.info('row_done', { row: i, provider: out.provider, company: res.companyName, score: res.icpScore, tier: res.fitTier, totalTokens: res.totalTokens, latencyMs: res.latencyMs });
-            }
-            store.updatePackage(id, { done: doneIds.size, errors, summary });
-            if (i < rows.length - 1) await sleep(delay);
-        }
-        store.updatePackage(id, { status: 'done', done: doneIds.size, errors, summary });
-        log.info('job_done', { ...summary, errors });
+        await store.withJobLock(id, () => processJob(id, agentsOverride, agentOverride));
     } catch (err) {
-        log.error('job_crashed', { error: err.message });
+        logger.error('job_crashed', { jobId: id, code: err.code, error: err.message });
     } finally {
         running.delete(id);
     }
 }
 
-function resumePending() {
-    for (const p of store.listPackages()) {
+async function processJob(id, agentsOverride, agentOverride) {
+    const log = logger.child({ jobId: id });
+    const meta = await store.getPackage(id);
+    if (!meta) return;
+    const rows = await store.getRows(id);
+    const ctx = { icpDescription: meta.icpDescription, whatWeSell: meta.whatWeSell, extraContext: meta.extraContext };
+    const delay = Number(process.env.ROW_DELAY_MS || 1200);
+    const budget = Number(process.env.DAILY_TOKEN_BUDGET || 0);
+
+    let pool;
+    if (agentsOverride) pool = agentsOverride.map((a) => ({ ...a, limiter: a.limiter || getLimiter(a.provider) }));
+    else if (agentOverride) pool = [{ provider: agentOverride.provider, agent: agentOverride, limiter: getLimiter(agentOverride.provider) }];
+    else pool = buildPool();
+
+    if (pool.length === 0) {
+        await store.updatePackage(id, { status: 'error', pauseReason: 'No LLM provider key configured.' });
+        log.error('no_provider', {});
+        return;
+    }
+
+    const doneIds = await store.getDoneIds(id);
+    const summary = { rowsDone: 0, failures: 0, retries: 0, totalTokens: 0, totalLatencyMs: 0, avgLatencyMs: 0, ...meta.summary };
+    let errors = 0;
+    const state = { cappedUntil: {} };
+    await store.updatePackage(id, { status: 'running', resumeAt: null, pauseReason: null, done: doneIds.size });
+    log.info('job_start', { total: rows.length, alreadyDone: doneIds.size, providers: pool.map((p) => p.provider), budget });
+
+    for (let i = 0; i < rows.length; i++) {
+        const rid = rows[i].__rowId;
+        if (doneIds.has(rid)) continue;
+
+        const out = await scoreRow(pool, rows[i], ctx, { log, row: i, state, budget });
+
+        if (out.paused) {
+            const resumeAt = new Date(out.resumeAt).toISOString();
+            const pauseReason = `All providers hit their daily limit or budget. ${doneIds.size}/${rows.length} done. Resume after reset.`;
+            await store.updatePackage(id, { status: 'paused', resumeAt, pauseReason, done: doneIds.size, errors, summary });
+            log.warn('job_paused', { resumeAt, done: doneIds.size, total: rows.length });
+            return;
+        }
+        let result;
+        if (out.error) {
+            errors += 1;
+            const status = out.error.response && out.error.response.status;
+            log.error('row_failed', { row: i, status, error: out.error.message });
+            result = {
+                enrichedAt: new Date().toISOString(), rowId: rid, status: 'error',
+                companyName: null, domain: null, icpScore: 0, fitTier: 'Error',
+                recommendedAction: 'Skip', confidence: 'Low',
+                reasoning: `Failed: ${out.error.message}`, simulated: true,
+            };
+        } else {
+            const res = out.res;
+            result = { ...res, rowId: rid, status: 'done', provider: out.provider };
+            doneIds.add(rid);
+            summary.retries += 0;
+            summary.totalTokens += res.totalTokens || 0;
+            summary.totalLatencyMs += res.latencyMs || 0;
+            summary.rowsDone = doneIds.size;
+            summary.avgLatencyMs = summary.rowsDone ? Math.round(summary.totalLatencyMs / summary.rowsDone) : 0;
+            log.info('row_done', { row: i, provider: out.provider, company: res.companyName, score: res.icpScore, tier: res.fitTier, totalTokens: res.totalTokens, latencyMs: res.latencyMs });
+        }
+        await store.saveProgress(id, result, { done: doneIds.size, errors, summary });
+        if (i < rows.length - 1) await sleep(delay);
+    }
+    await store.updatePackage(id, { status: 'done', done: doneIds.size, errors, summary });
+    log.info('job_done', { ...summary, errors });
+
+}
+
+async function resumePending() {
+    for (const p of await store.listPackages()) {
         if (p.status === 'running') runJob(p.id);
     }
 }

@@ -2,6 +2,7 @@ const os = require('os');
 const path = require('path');
 
 // Point the file store at a throwaway dir BEFORE requiring it (ROOT is read at load).
+process.env.DATABASE_URL = '';
 process.env.DATA_DIR = path.join(os.tmpdir(), `hardening-${Date.now()}`);
 process.env.ROW_DELAY_MS = '0';
 // Make per-provider throttles unlimited in tests (no real waiting).
