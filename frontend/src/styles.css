@@ -81,6 +81,16 @@ textarea { resize: vertical; }
 .stats b { color: var(--fg); font-size: 13px; }
 .stats .bad b { color: #9b1c1c; }
 
+.limits-toggle { font-size: 12px; padding: 4px 10px; margin-bottom: 10px; }
+.limits-panel { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 12px; background: var(--panel); }
+.limit-row { display: flex; align-items: center; gap: 14px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; flex-wrap: wrap; }
+.limit-row:last-of-type { border-bottom: none; }
+.limit-name { min-width: 90px; font-weight: 600; text-transform: capitalize; }
+.limit-caps { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); }
+.limit-caps b { color: var(--fg); }
+.bar.small { flex: 1 1 120px; height: 5px; min-width: 100px; }
+.pad-top { padding-top: 8px; }
+
 .summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 99px; padding: 5px 11px; cursor: pointer; font-size: 12.5px; }
 .chip.on { border-color: var(--accent); background: var(--bg); }

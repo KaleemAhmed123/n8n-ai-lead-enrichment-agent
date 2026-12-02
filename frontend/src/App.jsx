@@ -211,7 +211,17 @@ function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
     const [tier, setTier] = useState('All');
     const [search, setSearch] = useState('');
     const [shortlist, setShortlist] = useState(false);
+    const [showLimits, setShowLimits] = useState(false);
+    const [limits, setLimits] = useState(null);
     const fileRef = React.useRef();
+
+    // Pull engine limits only while the panel is open; refresh as the job advances.
+    useEffect(() => {
+        if (!showLimits) return;
+        let active = true;
+        api.providers().then((d) => active && setLimits(d)).catch(() => {});
+        return () => { active = false; };
+    }, [showLimits, pkg.done, pkg.status]);
 
     const upload = async (e) => {
         const file = e.target.files[0];
@@ -285,6 +295,31 @@ function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
                     <span><b>{pkg.summary.avgLatencyMs || 0}ms</b> avg latency</span>
                     <span><b>{pkg.summary.retries || 0}</b> retries</span>
                     <span className={pkg.errors ? 'bad' : ''}><b>{pkg.errors || 0}</b> failed</span>
+                </div>
+            )}
+
+            <button className="btn limits-toggle" onClick={() => setShowLimits((s) => !s)}>
+                {showLimits ? '▾' : '▸'} Engine limits
+            </button>
+            {showLimits && (
+                <div className="limits-panel">
+                    {!limits ? <div className="muted tiny">Loading…</div>
+                        : limits.providers.length === 0 ? <div className="muted tiny">No active engine — set a provider API key.</div>
+                        : limits.providers.map((p) => {
+                            const pct = p.dailyBudget ? Math.min(100, Math.round((p.tokensToday / p.dailyBudget) * 100)) : 0;
+                            return (
+                                <div key={p.provider} className="limit-row">
+                                    <div className="limit-name"><span className="dot running" /> {p.provider}</div>
+                                    <div className="limit-caps">
+                                        <span>{p.rpm || '∞'} req/min</span>
+                                        <span>{p.tpm ? p.tpm.toLocaleString() : '∞'} tok/min</span>
+                                        <span><b>{p.tokensToday.toLocaleString()}</b> tok today{p.dailyBudget ? ` / ${p.dailyBudget.toLocaleString()} budget (${pct}%)` : ''}</span>
+                                    </div>
+                                    {p.dailyBudget > 0 && <div className="bar small"><div className="fill" style={{ width: `${pct}%` }} /></div>}
+                                </div>
+                            );
+                        })}
+                    {limits && <div className="muted tiny pad-top">Caps are per provider account, shared across all jobs. Row delay {limits.rowDelayMs}ms.</div>}
                 </div>
             )}
 

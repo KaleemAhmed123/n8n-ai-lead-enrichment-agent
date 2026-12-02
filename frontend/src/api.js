@@ -16,6 +16,7 @@ async function req(path, opts = {}) {
 
 export const api = {
     listPackages: () => req('/api/packages'),
+    providers: () => req('/api/providers'),
     getPackage: (id) => req('/api/packages/' + id),
     createPackage: (body) =>
         req('/api/packages', {
