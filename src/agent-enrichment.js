@@ -199,6 +199,9 @@ function mapApolloRow(row) {
         intentScore: pickCol(lower, ['Primary Intent Score']),
         funding: pickCol(lower, ['Total Funding', 'Latest Funding Amount', 'Latest Funding']),
         linkedinUrl: pickCol(lower, ['Company Linkedin Url', 'LinkedIn Url']),
+        companyPhone: pickCol(lower, ['Company Phone', 'Phone']),
+        accountStage: pickCol(lower, ['Account Stage', 'Stage']),
+        accountOwner: pickCol(lower, ['Account Owner', 'Owner']),
     };
 }
 
