@@ -1,0 +1,304 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { api } from './api.js';
+
+const COLUMNS = [
+    'companyName', 'domain', 'industry', 'headcount', 'estimatedRevenue', 'intentTopic',
+    'icpScore', 'fitTier', 'recommendedAction', 'confidence',
+    'strengths', 'redFlags', 'keySignals', 'personalizationHook', 'reasoning',
+];
+const TIERS = ['Tier 1', 'Tier 2', 'Tier 3', 'Disqualified'];
+
+function csvCell(v) {
+    const s = v === null || v === undefined ? '' : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+export default function App() {
+    const [packages, setPackages] = useState([]);
+    const [selectedId, setSelectedId] = useState(null);
+    const [pkg, setPkg] = useState(null);
+    const [results, setResults] = useState([]);
+    const [edits, setEdits] = useState({}); // domain -> edited opener
+    const [error, setError] = useState('');
+
+    const refreshList = () => api.listPackages().then(setPackages).catch((e) => setError(e.message));
+    useEffect(() => { refreshList(); }, []);
+
+    // Load a package + its results; poll while running.
+    useEffect(() => {
+        if (!selectedId) { setPkg(null); setResults([]); return; }
+        let alive = true;
+        const tick = async () => {
+            try {
+                const [m, r] = await Promise.all([api.getPackage(selectedId), api.results(selectedId)]);
+                if (!alive) return;
+                setPkg(m); setResults(r);
+                refreshList();
+            } catch (e) { setError(e.message); }
+        };
+        tick();
+        const iv = setInterval(() => {
+            if (pkg && pkg.status === 'running') tick();
+        }, 1500);
+        return () => { alive = false; clearInterval(iv); };
+    }, [selectedId, pkg && pkg.status]);
+
+    return (
+        <div className="layout">
+            <Sidebar
+                packages={packages}
+                selectedId={selectedId}
+                onSelect={setSelectedId}
+                onCreated={(id) => { refreshList(); setSelectedId(id); }}
+                onError={setError}
+            />
+            <main className="main">
+                {error && <div className="banner error" onClick={() => setError('')}>{error} ✕</div>}
+                {!pkg ? (
+                    <Empty />
+                ) : (
+                    <Package
+                        pkg={pkg}
+                        results={results}
+                        edits={edits}
+                        setEdits={setEdits}
+                        onChanged={() => api.getPackage(pkg.id).then(setPkg)}
+                        onError={setError}
+                    />
+                )}
+            </main>
+        </div>
+    );
+}
+
+function Sidebar({ packages, selectedId, onSelect, onCreated, onError }) {
+    const [open, setOpen] = useState(false);
+    const [form, setForm] = useState({ name: '', icpDescription: '', whatWeSell: '', extraContext: '' });
+    const create = async () => {
+        try {
+            const p = await api.createPackage(form);
+            setForm({ name: '', icpDescription: '', whatWeSell: '', extraContext: '' });
+            setOpen(false);
+            onCreated(p.id);
+        } catch (e) { onError(e.message); }
+    };
+    return (
+        <aside className="sidebar">
+            <div className="brand">Lead Intelligence</div>
+            <button className="btn primary block" onClick={() => setOpen(!open)}>
+                {open ? 'Cancel' : '+ New package'}
+            </button>
+            {open && (
+                <div className="form">
+                    <input placeholder="Package name (e.g. Dubai Real Estate)" value={form.name}
+                        onChange={(e) => setForm({ ...form, name: e.target.value })} />
+
+                    <label className="field">ICP — ideal customer
+                        <Hint title="Describe your ideal customer. Include:" items={[
+                            'Industry / sector (e.g. real estate, construction)',
+                            'Company size — employees and/or revenue',
+                            'Location or region',
+                            'Business model (B2B / B2C) and who they sell to',
+                            'Tech they use (CRM, cloud, marketing tools)',
+                            'Buying signals — growth, hiring, intent topics',
+                            'What makes a LOW fit, too',
+                            'Be specific; avoid vague words like "good" or "innovative"',
+                        ]} />
+                    </label>
+                    <textarea placeholder="e.g. Real estate & construction firms in the UAE, 20–500 staff, running a sales team on Salesforce/HubSpot…"
+                        rows={4} value={form.icpDescription}
+                        onChange={(e) => setForm({ ...form, icpDescription: e.target.value })} />
+
+                    <label className="field">What we sell <span className="opt">(optional)</span>
+                        <Hint title="Helps write sharper openers. Include:" items={[
+                            'Your product in one line',
+                            'The main outcome / value you deliver',
+                            'Who normally buys it',
+                        ]} />
+                    </label>
+                    <input placeholder="e.g. an AI lead-scoring & outreach tool" value={form.whatWeSell}
+                        onChange={(e) => setForm({ ...form, whatWeSell: e.target.value })} />
+
+                    <label className="field">Extra context <span className="opt">(optional)</span>
+                        <Hint title="Anything the Apollo data won't show. For example:" items={[
+                            'Deal-breakers or must-haves',
+                            'Traits to penalise (red flags)',
+                            'An ideal existing customer to mimic',
+                            'Special campaign angle for this list',
+                        ]} />
+                    </label>
+                    <textarea placeholder="e.g. must have a CRM; penalise pure B2C; prioritise firms expanding their sales team"
+                        rows={2} value={form.extraContext}
+                        onChange={(e) => setForm({ ...form, extraContext: e.target.value })} />
+
+                    <button className="btn primary block" onClick={create} disabled={!form.name.trim()}>Create</button>
+                </div>
+            )}
+            <div className="list">
+                {packages.map((p) => (
+                    <button key={p.id} className={`pkg ${p.id === selectedId ? 'active' : ''}`} onClick={() => onSelect(p.id)}>
+                        <div className="pkg-name">{p.name}</div>
+                        <div className="pkg-meta">
+                            <span className={`dot ${p.status}`} /> {p.status} · {p.done}/{p.total}
+                        </div>
+                    </button>
+                ))}
+                {!packages.length && <div className="muted pad">No packages yet.</div>}
+            </div>
+        </aside>
+    );
+}
+
+function Hint({ title, items }) {
+    return (
+        <span className="hint" tabIndex={0} role="button" aria-label="help">?
+            <span className="tip">
+                <b>{title}</b>
+                <ul>{items.map((t, i) => <li key={i}>{t}</li>)}</ul>
+            </span>
+        </span>
+    );
+}
+
+function Empty() {
+    return <div className="empty"><h2>Pick or create a package</h2><p className="muted">Create a package, upload an Apollo export, and run the AI scoring.</p></div>;
+}
+
+function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
+    const [sortDesc, setSortDesc] = useState(true);
+    const [tier, setTier] = useState('All');
+    const [search, setSearch] = useState('');
+    const [shortlist, setShortlist] = useState(false);
+    const fileRef = React.useRef();
+
+    const upload = async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        try { await api.upload(pkg.id, file); onChanged(); } catch (err) { onError(err.message); }
+        e.target.value = '';
+    };
+    const run = async () => { try { await api.run(pkg.id); onChanged(); } catch (e) { onError(e.message); } };
+
+    const counts = useMemo(() => {
+        const c = { 'Tier 1': 0, 'Tier 2': 0, 'Tier 3': 0, Disqualified: 0 };
+        results.forEach((r) => { if (c[r.fitTier] !== undefined) c[r.fitTier]++; });
+        return c;
+    }, [results]);
+
+    const view = useMemo(() => {
+        let v = results.filter((r) => {
+            if (tier !== 'All' && r.fitTier !== tier) return false;
+            if (shortlist && r.recommendedAction !== 'Pursue') return false;
+            if (search) {
+                const hay = `${r.companyName} ${r.domain} ${r.industry}`.toLowerCase();
+                if (!hay.includes(search.toLowerCase())) return false;
+            }
+            return true;
+        });
+        v = [...v].sort((a, b) => (sortDesc ? b.icpScore - a.icpScore : a.icpScore - b.icpScore));
+        return v;
+    }, [results, tier, search, shortlist, sortDesc]);
+
+    const exportCsv = () => {
+        const header = COLUMNS.join(',');
+        const body = view.map((r) =>
+            COLUMNS.map((c) => csvCell(c === 'personalizationHook' ? (edits[r.domain] ?? r[c]) : r[c])).join(',')
+        ).join('\n');
+        const blob = new Blob([`${header}\n${body}\n`], { type: 'text/csv' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `${pkg.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-results.csv`;
+        a.click();
+    };
+
+    const pct = pkg.total ? Math.round((pkg.done / pkg.total) * 100) : 0;
+
+    return (
+        <div className="pkg-view">
+            <header className="pkg-header">
+                <div>
+                    <h1>{pkg.name}</h1>
+                    <p className="muted small">{pkg.icpDescription || 'No ICP set'}</p>
+                </div>
+                <div className="actions">
+                    <input ref={fileRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={upload} />
+                    <button className="btn" onClick={() => fileRef.current.click()}>Upload export</button>
+                    <button className="btn primary" onClick={run} disabled={!pkg.total || pkg.status === 'running'}>
+                        {pkg.status === 'running' ? 'Running…' : pkg.status === 'paused' ? 'Resume' : 'Run scoring'}
+                    </button>
+                    <button className="btn" onClick={exportCsv} disabled={!results.length}>Export CSV</button>
+                </div>
+            </header>
+
+            {pkg.total > 0 && (
+                <div className="progress">
+                    <div className="bar"><div className="fill" style={{ width: `${pct}%` }} /></div>
+                    <span className="muted small">{pkg.done}/{pkg.total} ({pkg.status})</span>
+                </div>
+            )}
+
+            {pkg.summary && pkg.summary.rowsDone > 0 && (
+                <div className="stats">
+                    <span><b>{(pkg.summary.totalTokens || 0).toLocaleString()}</b> tokens</span>
+                    <span><b>{pkg.summary.avgLatencyMs || 0}ms</b> avg latency</span>
+                    <span><b>{pkg.summary.retries || 0}</b> retries</span>
+                    <span className={pkg.summary.failures ? 'bad' : ''}><b>{pkg.summary.failures || 0}</b> failed</span>
+                </div>
+            )}
+
+            {pkg.status === 'paused' && (
+                <div className="paused-banner">
+                    <b>⏸ Paused.</b> {pkg.pauseReason}{' '}
+                    {pkg.resumeAt && <>Resets ~<b>{new Date(pkg.resumeAt).toLocaleString()}</b>.</>}{' '}
+                    Press <b>Resume</b> when it reopens — only unfinished rows will run.
+                </div>
+            )}
+
+            <div className="summary">
+                {TIERS.map((t) => (
+                    <button key={t} className={`chip ${tier === t ? 'on' : ''}`} onClick={() => setTier(tier === t ? 'All' : t)}>
+                        <span className={`tier-dot ${t.replace(/\s/g, '')}`} />{t}: <b>{counts[t]}</b>
+                    </button>
+                ))}
+                <div className="spacer" />
+                <input className="search" placeholder="Search company…" value={search} onChange={(e) => setSearch(e.target.value)} />
+                <label className="toggle"><input type="checkbox" checked={shortlist} onChange={(e) => setShortlist(e.target.checked)} /> Shortlist (Pursue)</label>
+            </div>
+
+            {!results.length ? (
+                <div className="empty small"><p className="muted">{pkg.total ? 'Press “Run scoring”.' : 'Upload an Apollo export to begin.'}</p></div>
+            ) : (
+                <div className="table-wrap">
+                    <table className="dense">
+                        <thead>
+                            <tr>
+                                <th>Company</th><th>Industry</th>
+                                <th className="sortable" onClick={() => setSortDesc(!sortDesc)}>Score {sortDesc ? '↓' : '↑'}</th>
+                                <th>Tier</th><th>Action</th><th>Conf.</th>
+                                <th>Strengths</th><th>Red flags</th><th>Opener (editable)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {view.map((r, i) => (
+                                <tr key={r.domain || i}>
+                                    <td><b>{r.companyName}</b><div className="muted tiny">{r.domain}</div></td>
+                                    <td className="muted">{r.industry}</td>
+                                    <td className="score">{r.icpScore}</td>
+                                    <td><span className={`tier ${String(r.fitTier).replace(/\s/g, '')}`}>{r.fitTier}</span></td>
+                                    <td><span className={`action ${r.recommendedAction}`}>{r.recommendedAction}</span></td>
+                                    <td className="muted">{r.confidence}</td>
+                                    <td className="wrap muted tiny">{r.strengths}</td>
+                                    <td className="wrap muted tiny">{r.redFlags}</td>
+                                    <td className="opener">
+                                        <textarea value={edits[r.domain] ?? r.personalizationHook ?? ''}
+                                            onChange={(e) => setEdits({ ...edits, [r.domain]: e.target.value })} rows={3} />
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            )}
+        </div>
+    );
+}
