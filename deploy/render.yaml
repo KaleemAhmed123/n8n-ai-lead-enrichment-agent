@@ -1,0 +1,32 @@
+# Render blueprint for the backend API. Create a Web Service from the repo and
+# set the secret env vars in the Render dashboard (never commit real keys).
+services:
+  - type: web
+    name: lead-intelligence-api
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm run app
+    healthCheckPath: /api/packages
+    envVars:
+      - key: APP_PORT
+        value: 10000          # Render provides $PORT; app also reads APP_PORT
+      - key: LLM_PROVIDER
+        value: groq
+      - key: FALLBACK_PROVIDERS
+        value: gemini
+      - key: ROW_DELAY_MS
+        value: "1200"
+      - key: LOG_LEVEL
+        value: info
+      # Set these as SECRET in the dashboard:
+      - key: DATABASE_URL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: APP_PASSWORD
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false           # your Vercel URL, e.g. https://your-app.vercel.app
