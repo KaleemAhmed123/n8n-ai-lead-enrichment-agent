@@ -16,34 +16,71 @@ function csvCell(v) {
 }
 
 export default function App() {
-    const [packages, setPackages] = useState([]);
+    const [packages, setPackages] = useState(null);
     const [selectedId, setSelectedId] = useState(null);
     const [pkg, setPkg] = useState(null);
     const [results, setResults] = useState([]);
     const [edits, setEdits] = useState({}); // domain -> edited opener
     const [error, setError] = useState('');
 
-    const refreshList = () => api.listPackages().then(setPackages).catch((e) => setError(e.message));
-    useEffect(() => { refreshList(); }, []);
+    const [locked, setLocked] = useState(false);
+    const [password, setPassword] = useState('');
+    const [attemptedLogin, setAttemptedLogin] = useState(false);
+    const [revision, setRevision] = useState(0);
+    const refresh = () => setRevision(n => n + 1);
+    const handleError = err => {
+        if (err.status === 401) {
+            setLocked(true);
+            setPackages(null);
+            setPkg(null);
+            setResults([]);
+        }
+        setError(err.message);
+    };
 
-    // Load a package + its results; poll while running.
     useEffect(() => {
-        if (!selectedId) { setPkg(null); setResults([]); return; }
-        let alive = true;
-        const tick = async () => {
+        if (locked) return;
+        let active = true;
+        let timer;
+        let previousProgress;
+        async function load() {
             try {
-                const [m, r] = await Promise.all([api.getPackage(selectedId), api.results(selectedId)]);
-                if (!alive) return;
-                setPkg(m); setResults(r);
-                refreshList();
-            } catch (e) { setError(e.message); }
-        };
-        tick();
-        const iv = setInterval(() => {
-            if (pkg && pkg.status === 'running') tick();
-        }, 1500);
-        return () => { alive = false; clearInterval(iv); };
-    }, [selectedId, pkg && pkg.status]);
+                const list = await api.listPackages();
+                if (!active) return;
+                setPackages(list);
+                const current = list.find(p => p.id === selectedId) || list[0];
+                if (current && current.id !== selectedId) { setSelectedId(current.id); return; }
+                const progress = JSON.stringify([current?.id, current?.status, current?.done, current?.errors, current?.total]);
+                const rows = progress !== previousProgress && current ? await api.results(current.id) : null;
+                if (!active) return;
+                setPkg(current || null);
+                if (rows) setResults(rows);
+                previousProgress = progress;
+                timer = setTimeout(load, list.some(p => p.status === 'running') ? 1500 : 10000);
+            } catch (err) {
+                if (active) handleError(err);
+            }
+        }
+        load();
+        return () => { active = false; clearTimeout(timer); };
+    }, [selectedId, locked, revision]);
+
+    if (locked) return (
+        <main className="main"><form className="form" onSubmit={e => {
+            e.preventDefault();
+            localStorage.setItem('appPassword', password);
+            setAttemptedLogin(true);
+            setPassword('');
+            setError('');
+            setLocked(false);
+        }}>
+            <h1>Sign in to scoring jobs</h1>
+            {attemptedLogin && <p role="alert">Sign-in failed. Check the team password and try again.</p>}
+            <label>Team password <input type="password" required autoComplete="current-password"
+                value={password} onChange={e => setPassword(e.target.value)} /></label>
+            <button className="btn primary">Sign in</button>
+        </form></main>
+    );
 
     return (
         <div className="layout">
@@ -51,12 +88,14 @@ export default function App() {
                 packages={packages}
                 selectedId={selectedId}
                 onSelect={setSelectedId}
-                onCreated={(id) => { refreshList(); setSelectedId(id); }}
-                onError={setError}
+                onCreated={(id) => { refresh(); setSelectedId(id); }}
+                onError={handleError}
             />
             <main className="main">
-                {error && <div className="banner error" onClick={() => setError('')}>{error} ✕</div>}
-                {!pkg ? (
+                {error && <div className="banner error" role="alert">{error} <button onClick={() => { setError(''); refresh(); }}>Retry</button></div>}
+                {!packages || (packages.length > 0 && (!pkg || pkg.id !== selectedId)) ? (
+                    <p className="muted">{error ? 'Jobs unavailable.' : 'Loading jobs...'}</p>
+                ) : !pkg ? (
                     <Empty />
                 ) : (
                     <Package
@@ -64,8 +103,8 @@ export default function App() {
                         results={results}
                         edits={edits}
                         setEdits={setEdits}
-                        onChanged={() => api.getPackage(pkg.id).then(setPkg)}
-                        onError={setError}
+                        onChanged={refresh}
+                        onError={handleError}
                     />
                 )}
             </main>
@@ -82,17 +121,17 @@ function Sidebar({ packages, selectedId, onSelect, onCreated, onError }) {
             setForm({ name: '', icpDescription: '', whatWeSell: '', extraContext: '' });
             setOpen(false);
             onCreated(p.id);
-        } catch (e) { onError(e.message); }
+        } catch (e) { onError(e); }
     };
     return (
         <aside className="sidebar">
             <div className="brand">Lead Intelligence</div>
             <button className="btn primary block" onClick={() => setOpen(!open)}>
-                {open ? 'Cancel' : '+ New package'}
+                {open ? 'Cancel' : '+ New job'}
             </button>
             {open && (
                 <div className="form">
-                    <input placeholder="Package name (e.g. Dubai Real Estate)" value={form.name}
+                    <input placeholder="Job name (e.g. Dubai Real Estate)" value={form.name}
                         onChange={(e) => setForm({ ...form, name: e.target.value })} />
 
                     <label className="field">ICP — ideal customer
@@ -136,8 +175,9 @@ function Sidebar({ packages, selectedId, onSelect, onCreated, onError }) {
                     <button className="btn primary block" onClick={create} disabled={!form.name.trim()}>Create</button>
                 </div>
             )}
+            <h2>Scoring jobs</h2>
             <div className="list">
-                {packages.map((p) => (
+                {packages?.map((p) => (
                     <button key={p.id} className={`pkg ${p.id === selectedId ? 'active' : ''}`} onClick={() => onSelect(p.id)}>
                         <div className="pkg-name">{p.name}</div>
                         <div className="pkg-meta">
@@ -145,7 +185,7 @@ function Sidebar({ packages, selectedId, onSelect, onCreated, onError }) {
                         </div>
                     </button>
                 ))}
-                {!packages.length && <div className="muted pad">No packages yet.</div>}
+                {packages?.length === 0 && <div className="muted pad">No jobs yet.</div>}
             </div>
         </aside>
     );
@@ -163,7 +203,7 @@ function Hint({ title, items }) {
 }
 
 function Empty() {
-    return <div className="empty"><h2>Pick or create a package</h2><p className="muted">Create a package, upload an Apollo export, and run the AI scoring.</p></div>;
+    return <div className="empty"><h2>Create your first scoring job</h2><p className="muted">Select + New job, upload an Apollo export, and run the AI scoring.</p></div>;
 }
 
 function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
@@ -176,10 +216,10 @@ function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
     const upload = async (e) => {
         const file = e.target.files[0];
         if (!file) return;
-        try { await api.upload(pkg.id, file); onChanged(); } catch (err) { onError(err.message); }
+        try { await api.upload(pkg.id, file); onChanged(); } catch (err) { onError(err); }
         e.target.value = '';
     };
-    const run = async () => { try { await api.run(pkg.id); onChanged(); } catch (e) { onError(e.message); } };
+    const run = async () => { try { await api.run(pkg.id); onChanged(); } catch (e) { onError(e); } };
 
     const counts = useMemo(() => {
         const c = { 'Tier 1': 0, 'Tier 2': 0, 'Tier 3': 0, Disqualified: 0 };
@@ -204,7 +244,7 @@ function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
     const exportCsv = () => {
         const header = COLUMNS.join(',');
         const body = view.map((r) =>
-            COLUMNS.map((c) => csvCell(c === 'personalizationHook' ? (edits[r.domain] ?? r[c]) : r[c])).join(',')
+            COLUMNS.map((c) => csvCell(c === 'personalizationHook' ? (edits[[pkg.id, r.rowId || r.domain || r.companyName]] ?? r[c]) : r[c])).join(',')
         ).join('\n');
         const blob = new Blob([`${header}\n${body}\n`], { type: 'text/csv' });
         const a = document.createElement('a');
@@ -224,7 +264,7 @@ function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
                 </div>
                 <div className="actions">
                     <input ref={fileRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={upload} />
-                    <button className="btn" onClick={() => fileRef.current.click()}>Upload export</button>
+                    <button className="btn" disabled={pkg.status === 'running'} onClick={() => fileRef.current.click()}>Upload export</button>
                     <button className="btn primary" onClick={run} disabled={!pkg.total || pkg.status === 'running'}>
                         {pkg.status === 'running' ? 'Running…' : pkg.status === 'paused' ? 'Resume' : 'Run scoring'}
                     </button>
@@ -235,7 +275,7 @@ function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
             {pkg.total > 0 && (
                 <div className="progress">
                     <div className="bar"><div className="fill" style={{ width: `${pct}%` }} /></div>
-                    <span className="muted small">{pkg.done}/{pkg.total} ({pkg.status})</span>
+                    <span className="muted small">{pkg.done} of {pkg.total} scored ({pkg.status})</span>
                 </div>
             )}
 
@@ -244,10 +284,11 @@ function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
                     <span><b>{(pkg.summary.totalTokens || 0).toLocaleString()}</b> tokens</span>
                     <span><b>{pkg.summary.avgLatencyMs || 0}ms</b> avg latency</span>
                     <span><b>{pkg.summary.retries || 0}</b> retries</span>
-                    <span className={pkg.summary.failures ? 'bad' : ''}><b>{pkg.summary.failures || 0}</b> failed</span>
+                    <span className={pkg.errors ? 'bad' : ''}><b>{pkg.errors || 0}</b> failed</span>
                 </div>
             )}
 
+            {pkg.status === 'error' && <p role="alert">{pkg.pauseReason || 'Job failed.'}</p>}
             {pkg.status === 'paused' && (
                 <div className="paused-banner">
                     <b>⏸ Paused.</b> {pkg.pauseReason}{' '}
@@ -268,7 +309,7 @@ function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
             </div>
 
             {!results.length ? (
-                <div className="empty small"><p className="muted">{pkg.total ? 'Press “Run scoring”.' : 'Upload an Apollo export to begin.'}</p></div>
+                <div className="empty small"><p className="muted">{pkg.status === 'running' ? 'Waiting for the first result...' : pkg.status === 'paused' ? 'No results yet.' : pkg.total ? 'Press “Run scoring”.' : 'Upload an Apollo export to begin.'}</p></div>
             ) : (
                 <div className="table-wrap">
                     <table className="dense">
@@ -283,7 +324,7 @@ function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
                         </thead>
                         <tbody>
                             {view.map((r, i) => (
-                                <tr key={r.domain || i}>
+                                <tr key={r.rowId || r.domain || i}>
                                     <td><b>{r.companyName}</b><div className="muted tiny">{r.domain}</div></td>
                                     <td className="muted">{r.industry}</td>
                                     <td className="score">{r.icpScore}</td>
@@ -300,8 +341,8 @@ function Package({ pkg, results, edits, setEdits, onChanged, onError }) {
                                     <td className="wrap muted tiny">{r.strengths}</td>
                                     <td className="wrap muted tiny">{r.redFlags}</td>
                                     <td className="opener">
-                                        <textarea value={edits[r.domain] ?? r.personalizationHook ?? ''}
-                                            onChange={(e) => setEdits({ ...edits, [r.domain]: e.target.value })} rows={3} />
+                                        <textarea value={edits[[pkg.id, r.rowId || r.domain || r.companyName]] ?? r.personalizationHook ?? ''}
+                                            onChange={(e) => setEdits({ ...edits, [[pkg.id, r.rowId || r.domain || r.companyName]]: e.target.value })} rows={3} />
                                     </td>
                                     <td className="email">
                                         {r.sampleEmail

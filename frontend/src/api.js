@@ -9,7 +9,7 @@ async function req(path, opts = {}) {
     });
     if (!res.ok) {
         const msg = await res.json().catch(() => ({}));
-        throw new Error(msg.error || res.statusText);
+        throw Object.assign(new Error(msg.error || res.statusText), { status: res.status });
     }
     return res.status === 204 ? null : res.json();
 }
