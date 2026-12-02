@@ -1,7 +1,6 @@
 const LeadEnrichmentAgent = require('../src/agent-enrichment');
 const {
     mapApolloRow,
-    validateInsightOutput,
     actionFromScore,
     confidenceFromFacts,
 } = require('../src/agent-enrichment');
@@ -57,26 +56,6 @@ describe('derived fields', () => {
     });
 });
 
-describe('validateInsightOutput', () => {
-    test('clamps score, derives tier/action, joins list fields', () => {
-        const out = validateInsightOutput(
-            { icpScore: 87.6, strengths: ['fast', 'cheap'], redFlags: 'small', keySignals: ['uses HubSpot'], personalizationHook: 'Hi.  There.', reasoning: 'Good.' },
-            { name: 'A', industry: 'x', headcount: 10, revenueRange: '5M', description: 'd', keywords: ['k'] },
-        );
-        expect(out.icpScore).toBe(88);
-        expect(out.fitTier).toBe('Tier 1');
-        expect(out.recommendedAction).toBe('Pursue');
-        expect(out.confidence).toBe('High');
-        expect(out.strengths).toBe('fast; cheap');
-        expect(out.redFlags).toBe('small');
-        expect(out.personalizationHook).toBe('Hi. There.');
-    });
-
-    test('throws on non-numeric score', () => {
-        expect(() => validateInsightOutput({ icpScore: 'nope' }, {})).toThrow(/icpScore/);
-    });
-});
-
 describe('agent.analyzeRow', () => {
     test('simulated when no LLM key', async () => {
         const agent = new LeadEnrichmentAgent({
@@ -84,15 +63,19 @@ describe('agent.analyzeRow', () => {
             logger: quietLogger,
         });
         const res = await agent.analyzeRow({ Website: 'acme.com', 'Company Name': 'Acme', Industry: 'software' });
-        expect(res.simulated).toBe(true);
-        expect(res.fitTier).toBe('Unscored');
+        expect(res.simulated).toBe(true); // no narrative written
         expect(res.companyName).toBe('Acme');
+        // Score is still computed in code without any LLM key (no Salesforce here -> 0).
+        expect(res.icpScore).toBe(0);
+        expect(res.fitTier).toBe('Disqualified');
+        expect(res.sampleEmail).toBe('');
     });
 
-    test('scores a row via the LLM when a key is set', async () => {
+    test('score is code-computed; the LLM score is ignored', async () => {
+        // The model returns a wild icpScore (999). Code must ignore it entirely.
         const http = {
             post: jest.fn(async () => ({
-                data: { choices: [{ message: { content: JSON.stringify({ icpScore: 72, strengths: ['x'], redFlags: [], keySignals: ['y'], personalizationHook: 'Hello.', reasoning: 'Fits.' }) } }] },
+                data: { choices: [{ message: { content: JSON.stringify({ icpScore: 999, strengths: ['x'], redFlags: [], keySignals: ['y'], personalizationHook: 'Hello there. Nice.', sampleEmail: 'Subject: Hi\n\nHello.\n\nBest' }) } }] },
             })),
         };
         const agent = new LeadEnrichmentAgent({
@@ -101,13 +84,15 @@ describe('agent.analyzeRow', () => {
             logger: quietLogger,
         });
         const res = await agent.analyzeRow(
-            { Website: 'acme.com', 'Company Name': 'Acme', '# Employees': '120', Industry: 'software' },
+            // Salesforce +30, Sales Cloud +6, 120 employees +8, $15M revenue +6 = 50
+            { Website: 'acme.com', 'Company Name': 'Acme', '# Employees': '120', Industry: 'software', Technologies: 'Salesforce, Salesforce Sales Cloud', 'Annual Revenue': '15000000' },
             { icpDescription: 'software firms', whatWeSell: 'an AI tool' },
         );
         expect(res.simulated).toBe(false);
-        expect(res.icpScore).toBe(72);
-        expect(res.fitTier).toBe('Tier 2');
-        expect(res.recommendedAction).toBe('Pursue');
+        expect(res.icpScore).toBe(50); // code score, NOT 999
+        expect(res.fitTier).toBe('Tier 3');
+        expect(res.recommendedAction).toBe('Nurture');
+        expect(res.sampleEmail).toContain('Subject:');
         expect(http.post).toHaveBeenCalledWith(
             'https://api.groq.com/openai/v1/chat/completions',
             expect.objectContaining({ model: expect.any(String) }),
@@ -134,13 +119,15 @@ describe('agent.analyzeRow', () => {
                 n += 1;
                 const content = n === 1
                     ? 'Sure, here is the analysis without any JSON.'
-                    : JSON.stringify({ icpScore: 70, strengths: ['a'], redFlags: [], keySignals: ['b'], personalizationHook: 'Hi.', reasoning: 'Fits.' });
+                    : JSON.stringify({ strengths: ['a'], redFlags: [], keySignals: ['b'], personalizationHook: 'Hi. There.', sampleEmail: 'Subject: Hi\n\nHello.' });
                 return { data: { choices: [{ message: { content } }] } };
             }),
         };
         const agent = new LeadEnrichmentAgent({ env: { LLM_PROVIDER: 'groq', GROQ_API_KEY: 'k' }, http, logger: quietLogger });
-        const res = await agent.analyzeRow({ Website: 'acme.com', 'Company Name': 'Acme', Industry: 'software' });
-        expect(res.icpScore).toBe(70);
+        // Salesforce +30, Sales Cloud +6, 120 employees +8 = 44
+        const res = await agent.analyzeRow({ Website: 'acme.com', 'Company Name': 'Acme', Industry: 'software', '# Employees': '120', Technologies: 'Salesforce, Salesforce Sales Cloud' });
+        expect(res.icpScore).toBe(44); // code-computed, survives the repair round
+        expect(res.personalizationHook).toBe('Hi. There.');
         expect(http.post).toHaveBeenCalledTimes(2);
     });
 
