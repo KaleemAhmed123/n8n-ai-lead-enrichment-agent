@@ -65,15 +65,21 @@ class Limiter {
 
 const limiters = new Map();
 
+/** The rpm/tpm a provider resolves to (env override -> default -> 0 = unlimited). */
+function limitsFor(provider) {
+    const up = String(provider).toUpperCase();
+    const d = DEFAULTS[provider] || {};
+    return {
+        rpm: Number(process.env[`${up}_RPM`] ?? d.rpm ?? 0),
+        tpm: Number(process.env[`${up}_TPM`] ?? d.tpm ?? 0),
+    };
+}
+
 function getLimiter(provider) {
     if (!limiters.has(provider)) {
-        const up = String(provider).toUpperCase();
-        const d = DEFAULTS[provider] || {};
-        const rpm = Number(process.env[`${up}_RPM`] ?? d.rpm ?? 0);
-        const tpm = Number(process.env[`${up}_TPM`] ?? d.tpm ?? 0);
-        limiters.set(provider, new Limiter({ rpm, tpm }));
+        limiters.set(provider, new Limiter(limitsFor(provider)));
     }
     return limiters.get(provider);
 }
 
-module.exports = { Limiter, getLimiter };
+module.exports = { Limiter, getLimiter, limitsFor };

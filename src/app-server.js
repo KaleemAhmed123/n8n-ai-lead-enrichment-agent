@@ -10,7 +10,8 @@ const cors = require('cors');
 const platformPort = process.env.PORT;
 require('dotenv').config();
 const store = require('./store');
-const { runJob, resumePending } = require('./worker');
+const { runJob, resumePending, buildPool } = require('./worker');
+const { limitsFor } = require('./rate-limit');
 const { readRows, COLUMNS } = require('./parse-export');
 const { csvCell } = require('./agent-enrichment');
 const logger = require('./logger');
@@ -50,6 +51,18 @@ function createApp() {
     }));
 
     app.get('/api/packages', route(async (req, res) => res.json(await store.listPackages())));
+
+    // Live engine limits — which providers are active and how close each is to its caps.
+    app.get('/api/providers', route(async (req, res) => {
+        const budget = Number(process.env.DAILY_TOKEN_BUDGET || 0);
+        const providers = await Promise.all(buildPool().map(async (p) => ({
+            provider: p.provider,
+            ...limitsFor(p.provider),              // rpm, tpm (0 = unlimited)
+            tokensToday: await store.getUsageToday(p.provider),
+            dailyBudget: budget,                   // 0 = no daily cap
+        })));
+        res.json({ providers, rowDelayMs: Number(process.env.ROW_DELAY_MS || 1200) });
+    }));
 
     app.get('/api/packages/:id', route(async (req, res) => {
         const m = await store.getPackage(req.params.id);
