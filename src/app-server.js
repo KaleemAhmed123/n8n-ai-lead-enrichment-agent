@@ -33,6 +33,9 @@ function createApp() {
         next();
     });
 
+    // Public health check (no auth) — the host's probe can't send the password.
+    app.get('/health', (req, res) => res.json({ ok: true }));
+
     // Optional shared-password gate (set APP_PASSWORD to enable). Header: x-app-password.
     const PASSWORD = process.env.APP_PASSWORD;
     app.use('/api', (req, res, next) => {

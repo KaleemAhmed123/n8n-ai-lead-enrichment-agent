@@ -7,7 +7,7 @@ services:
     plan: free
     buildCommand: npm install
     startCommand: npm run app
-    healthCheckPath: /api/packages
+    healthCheckPath: /health
     envVars:
       - key: APP_PORT
         value: 10000          # Render provides $PORT; app also reads APP_PORT
