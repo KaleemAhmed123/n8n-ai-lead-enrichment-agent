@@ -1,5 +1,6 @@
 require('dotenv').config();
 const { Client } = require('pg');
+const { connectionOptions } = require('../src/db-connection');
 class VerificationError extends Error {}
 
 async function verify() {
@@ -19,10 +20,8 @@ async function verify() {
   }
 
   const client = new Client({
-    connectionString,
-    connectionTimeoutMillis: 10000,
+    ...connectionOptions(connectionString),
     query_timeout: 10000,
-    ssl: /\.supabase\.(com|co)$/i.test(uri.hostname) ? true : undefined,
   });
   try {
     await client.connect();
