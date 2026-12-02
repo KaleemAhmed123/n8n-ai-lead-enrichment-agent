@@ -2,6 +2,14 @@ node_modules/
 .env
 coverage/
 *.log
-enrichment-results.csv
+*-results.csv
+baseline-oldflow.csv
+data/
 domains.txt
+samples/*.xlsx
+frontend/dist/
+frontend/node_modules/
+.playwright-mcp/
+ui-*.png
 .DS_Store
+samples/apollo-sample.csv
